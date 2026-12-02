@@ -248,7 +248,7 @@ const LocalDB = {
 
   login(username, password) {
     const users = this._get('users') || DEMO_USERS;
-    const u = users.find(u => u.username === username && u.password === password);
+    const u = users.find(u => u.username === username && u.password && u.password === password);
     if (!u) return { success:false, error:'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
     return { success:true, role:u.role, displayName:u.displayName, courseAccess:u.courseAccess||[] };
   },
@@ -490,7 +490,7 @@ const LocalDB = {
         existing.courseAccess = [...new Set([...(Array.isArray(existing.courseAccess) ? existing.courseAccess : String(existing.courseAccess||'').split(',').filter(Boolean)), ...courseAccess])];
         updated++;
       } else {
-        users.push({ username: id, password: id, role: 'teacher', displayName: name, courseAccess });
+        users.push({ username: id, password: '', role: 'teacher', displayName: name, courseAccess });
         created++;
       }
     });
@@ -598,6 +598,17 @@ window.API = {
   async saveSectionTeachers(map) { return this.isDemo ? LocalDB.saveSectionTeachers(map) : this._gasPost({action:'saveSectionTeachers',map}); },
   async getCourseOfferings(sem)  { return this.isDemo ? LocalDB.getCourseOfferings(sem)  : this._gas({action:'getCourseOfferings',semester:sem}); },
   async saveCourseOfferings(sem, map) { return this.isDemo ? LocalDB.saveCourseOfferings(sem, map) : this._gasPost({action:'saveCourseOfferings',semester:sem,map}); },
+  async importCourseOfferings(sem, map, teachers) {
+    if (this.isDemo) {
+      const saved = LocalDB.saveCourseOfferings(sem, map);
+      const synced = LocalDB.applyCourseOfferings(sem);
+      const accounts = LocalDB.upsertTeacherAccounts(teachers);
+      return {success:true,imported:saved.count,synced:synced.updated,created:accounts.created,updatedAccounts:accounts.updated};
+    }
+    const result = await this._gasPost({action:'importCourseOfferingsV2',semester:sem,teachers});
+    if (result?.error === 'Unknown action') return {success:false,error:'Apps Script ยังไม่รองรับตัวนำเข้ารุ่นใหม่ กรุณาอัปเดตการเชื่อมต่อก่อนนำเข้า'};
+    return result;
+  },
   async clearCourseOfferings(sem){ return this.isDemo ? LocalDB.clearCourseOfferings(sem) : this._gasPost({action:'clearCourseOfferings',semester:sem}); },
   async applyCourseOfferings(sem){ return this.isDemo ? LocalDB.applyCourseOfferings(sem) : this._gasPost({action:'applyCourseOfferings',semester:sem}); },
   async upsertTeacherAccounts(teachers) { return this.isDemo ? LocalDB.upsertTeacherAccounts(teachers) : this._gasPost({action:'upsertTeacherAccounts',teachers}); },
