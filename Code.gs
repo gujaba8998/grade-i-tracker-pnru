@@ -91,6 +91,7 @@ function hashPassword(password, salt) {
 
 function verifyPassword(password, stored) {
   const value = String(stored || '');
+  if (!value || typeof password !== 'string' || !password) return false;
   if (value.indexOf('sha256$') !== 0) return value === String(password);
   const parts = value.split('$');
   return parts.length === 3 && hashPassword(password, parts[1]) === value;
@@ -198,13 +199,53 @@ function updateSettings(patch) {
   return { success: true };
 }
 
-// PropertiesService key helpers (for JSON blobs)
+// PropertiesService: keep existing JSON readable, but split large course
+// catalogues into compressed chunks below the per-value storage limit.
+function courseChunkInfo(value) {
+  return /^courseChunksV1:([a-f0-9]+):(\d+)$/.exec(value || '');
+}
+function courseChunkKey(generation, index) {
+  return 'courseOfferings_chunk_' + generation + '_' + index;
+}
 function getProp(key) {
-  const v = PropertiesService.getScriptProperties().getProperty(key);
+  const props = PropertiesService.getScriptProperties();
+  const v = props.getProperty(key);
+  if (key === 'courseOfferings' && courseChunkInfo(v)) {
+    // Read the current manifest and its data together.
+    const snapshot = props.getProperties();
+    const current = snapshot[key], manifest = courseChunkInfo(current);
+    if (!manifest) return current ? JSON.parse(current) : null;
+    const chunks = [];
+    for (let i=0;i<Number(manifest[2]);i++) {
+      const chunk = snapshot[courseChunkKey(manifest[1],i)];
+      if (!chunk) throw new Error('Missing course offering data chunk');
+      chunks.push(chunk);
+    }
+    const blob = Utilities.newBlob(Utilities.base64Decode(chunks.join('')), 'application/x-gzip');
+    return JSON.parse(Utilities.ungzip(blob).getDataAsString('UTF-8'));
+  }
   return v ? JSON.parse(v) : null;
 }
 function setProp(key, val) {
-  PropertiesService.getScriptProperties().setProperty(key, JSON.stringify(val));
+  const props = PropertiesService.getScriptProperties();
+  const json = JSON.stringify(val);
+  if (key !== 'courseOfferings') { props.setProperty(key,json); return; }
+  const old = courseChunkInfo(props.getProperty(key));
+  const generation = Utilities.getUuid().replace(/-/g,'');
+  const compressed = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(json,'application/json')).getBytes());
+  const all = compressed.match(/.{1,8000}/g);
+  const chunks = {};
+  all.forEach((value,index)=>{chunks[courseChunkKey(generation,index)] = value;});
+  try {
+    props.setProperties(chunks);
+    props.setProperty(key, 'courseChunksV1:' + generation + ':' + all.length);
+  } catch (err) {
+    Object.keys(chunks).forEach(chunk=>{try { props.deleteProperty(chunk); } catch (_) {}});
+    throw err;
+  }
+  if (old) for (let i=0;i<Number(old[2]);i++) {
+    try { props.deleteProperty(courseChunkKey(old[1],i)); } catch (_) {}
+  }
 }
 
 // ======== Auth ========
@@ -219,8 +260,11 @@ function uCol(u) {
 
 function teacherUsername(value) {
   const name = String(value == null ? '' : value).trim();
-  return /^\d{1,7}$/.test(name) ? name.padStart(7, '0') : name;
+  if (/^\d{1,7}$/.test(name)) return name.padStart(7, '0');
+  return /^C\d{6}$/i.test(name) ? name.toUpperCase() : name;
 }
+
+function isTeacherUsername(name) { return /^(?:\d{7}|C\d{6})$/.test(name); }
 
 function userColumns(headers) {
   const find = (...names) => names.map(name => headers.indexOf(name)).find(index => index >= 0) ?? -1;
@@ -602,9 +646,8 @@ function clearCourseOfferings(semester) {
   return { success: true };
 }
 
-function applyCourseOfferings(semester) {
-  const all      = getProp('courseOfferings') || {};
-  const offerings = all[semester] || {};
+function applyCourseOfferings(semester, map) {
+  const offerings = map || (getProp('courseOfferings') || {})[semester] || {};
   const sheet     = getSheet('students');
   const data      = sheet.getDataRange().getValues();
   const h         = data[0];
@@ -613,7 +656,7 @@ function applyCourseOfferings(semester) {
 
   for (let i = 1; i < data.length; i++) {
     if (normSemGAS(data[i][col('semester')]) !== semester) continue;
-    const key = data[i][col('courseCode')] + '_' + data[i][col('section')];
+    const key = normCourseGAS(data[i][col('courseCode')]) + '_' + normSectionGAS(data[i][col('section')]);
     const off = offerings[key];
     if (!off) continue;
     let changed = false;
@@ -665,7 +708,7 @@ function addUser(u) {
   const cols = userColumns(data[0]);
   if (cols.username !== 0 || cols.role !== 2) return { success:false, error:'หัวคอลัมน์ในชีต users ไม่ตรงกับรูปแบบที่รองรับ' };
   const username = u.role === 'teacher' ? teacherUsername(u.username) : String(u.username).trim();
-  if (!username || (u.role === 'teacher' && !/^\d{7}$/.test(username))) return { success:false, error:'รหัสอาจารย์ต้องเป็นตัวเลข 7 หลัก' };
+  if (!username || (u.role === 'teacher' && !isTeacherUsername(username))) return { success:false, error:'รหัสอาจารย์ต้องเป็นตัวเลข 7 หลัก หรือ C ตามด้วยตัวเลข 6 หลัก' };
   if (matchingUserRows(data, cols, username, u.role === 'teacher').length) return { success:false, error:'ชื่อผู้ใช้นี้มีอยู่แล้ว' };
   sheet.appendRow([username, hashPassword(u.password), u.role, u.displayName, access]);
   writeUsername(sheet, sheet.getLastRow(), cols.username + 1, username);
@@ -687,7 +730,7 @@ function updateUser(username, patch) {
   const rawName = String(patch.username ?? row[cols.username]).trim();
   const name = role === 'teacher' ? teacherUsername(rawName) : rawName;
   if (!name || (patch.role !== undefined && role !== row[cols.role] && !['admin','teacher'].includes(role))) return { success:false, error:'ชื่อผู้ใช้หรือบทบาทไม่ถูกต้อง' };
-  if (role === 'teacher' && !/^\d{7}$/.test(name)) return { success:false, error:'รหัสอาจารย์ต้องเป็นตัวเลข 7 หลัก' };
+  if (role === 'teacher' && !isTeacherUsername(name)) return { success:false, error:'รหัสอาจารย์ต้องเป็นตัวเลข 7 หลัก หรือ C ตามด้วยตัวเลข 6 หลัก' };
   if (matchingUserRows(data, cols, name, role === 'teacher').some(i => i !== index)) return { success:false, error:'ชื่อผู้ใช้ใหม่ซ้ำกับที่มีอยู่' };
   writeUsername(sheet, index + 1, cols.username + 1, name);
   const write = (key, value) => sheet.getRange(index + 1, cols[key] + 1).setValue(value);
@@ -713,14 +756,14 @@ function upsertTeacherAccounts(teachers) {
   const sheet = getSheet('users');
   const data  = sheet.getDataRange().getValues();
   const cols = userColumns(data[0]);
-  if (cols.username !== 0 || cols.role !== 2 || cols.displayName !== 3 || cols.courseAccess !== 4) return { success:false, error:'หัวคอลัมน์ในชีต users ไม่ตรงกับรูปแบบที่รองรับ' };
-  let created = 0, updated = 0;
+  if (!validTeacherAccountColumns(cols)) return { success:false, error:'หัวคอลัมน์ในชีต users ไม่ตรงกับรูปแบบที่รองรับ' };
+  let created = 0, updated = 0, conflicts = 0;
 
   teachers.forEach(t => {
     const id   = teacherUsername(t.teacherId);
-    if (!/^\d{7}$/.test(id)) return;
+    if (!isTeacherUsername(id)) return;
     const matches = matchingUserRows(data, cols, id, true);
-    if (matches.length > 1 || (matches.length === 1 && data[matches[0]][cols.role] !== 'teacher')) return;
+    if (matches.length > 1 || (matches.length === 1 && data[matches[0]][cols.role] !== 'teacher')) { conflicts++; return; }
     const name = String(t.teacherName || id);
     const courseAccess = [...new Set((t.courses || []).map(c => c.courseCode))].join(',');
     let found = false;
@@ -731,20 +774,63 @@ function upsertTeacherAccounts(teachers) {
         const newCodes  = courseAccess.split(',').filter(Boolean);
         const merged    = [...new Set([...existing, ...newCodes])].join(',');
         sheet.getRange(i+1, 4).setValue(name);     // displayName
-        sheet.getRange(i+1, 5).setValue(merged);   // courseAccess
+        const access = sheet.getRange(i+1, 5);
+        access.setNumberFormat('@');
+        access.setValue(merged);                 // courseAccess
         data[i][4] = merged;                        // keep in-memory copy in sync
         found = true; updated++; break;
       }
     }
     if (!found) {
-      const initialPassword = hashPassword(id);
-      sheet.appendRow([id, initialPassword, 'teacher', name, courseAccess]);
-      writeUsername(sheet, sheet.getLastRow(), 1, id);
-      data.push([id, initialPassword, 'teacher', name, courseAccess]); // keep in sync
+      const rowNumber = sheet.getLastRow()+1;
+      sheet.getRange(rowNumber,1).setNumberFormat('@');
+      sheet.getRange(rowNumber,5).setNumberFormat('@');
+      const newRow = [id, '', 'teacher', name, courseAccess];
+      sheet.getRange(rowNumber,1,1,5).setValues([newRow]);
+      data.push(newRow);
       created++;
     }
   });
-  return { success: true, created, updated };
+  return { success: true, created, updated, conflicts };
+}
+
+function validTeacherAccountColumns(c) {
+  return c.username === 0 && c.password === 1 && c.role === 2 && c.displayName === 3 && c.courseAccess === 4;
+}
+
+function importCourseOfferings(semester, teachers) {
+  const invalid = error => ({success:false,error});
+  if (!/^[1-3]\/\d{4}$/.test(String(semester)) || !Array.isArray(teachers) || !teachers.length)
+    return invalid('กรุณาระบุภาคและข้อมูลรายวิชาที่เปิดสอน');
+  const map = {}, seen = new Set();
+  for (const t of teachers) {
+    const id = teacherUsername(t && t.teacherId), name = String(t && t.teacherName || '').trim();
+    if (!isTeacherUsername(id) || !name || seen.has(id) || !Array.isArray(t.courses) || !t.courses.length)
+      return invalid('หัวกลุ่มอาจารย์ไม่ถูกต้องหรือรหัสซ้ำ');
+    seen.add(id);
+    for (const c of t.courses) {
+      if (!c || !/^\d{7}$/.test(c.courseCode) || !/^\d{3}$/.test(c.section) || !String(c.courseName || '').trim())
+        return invalid('ข้อมูลรหัสวิชาหรือหมู่เรียนไม่ถูกต้อง');
+      const key = c.courseCode + '_' + c.section;
+      const label = name.replace(/^อาจารย์\s*/, 'อ.');
+      if (!map[key]) map[key] = {courseCode:c.courseCode,section:c.section,courseName:String(c.courseName).trim(),
+        type:String(c.type || '').trim(),teacherId:id,teacherIds:[id],teacher:label};
+      else if (!map[key].teacherIds.includes(id)) {
+        map[key].teacherIds.push(id);
+        if (!map[key].teacher.split(', ').includes(label)) map[key].teacher += ', ' + label;
+      }
+    }
+  }
+  if (!validTeacherAccountColumns(userColumns(getSheet('users').getDataRange().getValues()[0] || [])))
+    return invalid('หัวคอลัมน์ในชีต users ไม่ตรงกับรูปแบบที่รองรับ');
+  const sh = getSheet('students').getDataRange().getValues()[0] || [];
+  if (['semester','courseCode','section','courseName','teacher'].some(f=>!sh.includes(f)))
+    return invalid('หัวคอลัมน์ในชีต students ไม่ครบ');
+  saveCourseOfferings(semester,map); // Replace only the imported class/section keys.
+  const sync = applyCourseOfferings(semester,map);
+  const accounts = upsertTeacherAccounts(teachers);
+  return {success:true,imported:Object.keys(map).length,synced:sync.updated,created:accounts.created,
+    updatedAccounts:accounts.updated,accountConflicts:accounts.conflicts};
 }
 
 // ======== HTTP Routing ========
@@ -781,6 +867,7 @@ function doPost(e) {
       case 'deleteUser':            adminSession(); return jsonOut(withWriteLock(function(){ return deleteUser(p.username); }));
       case 'upsertTeacherAccounts': adminSession(); return jsonOut(withWriteLock(function(){ return upsertTeacherAccounts(p.teachers); }));
       case 'saveCourseOfferings':   adminSession(); return jsonOut(withWriteLock(function(){ return saveCourseOfferings(p.semester, p.map); }));
+      case 'importCourseOfferingsV2': adminSession(); return jsonOut(withWriteLock(function(){ return importCourseOfferings(p.semester, p.teachers); }));
       case 'clearCourseOfferings':  adminSession(); return jsonOut(withWriteLock(function(){ return clearCourseOfferings(p.semester); }));
       case 'applyCourseOfferings':  adminSession(); return jsonOut(withWriteLock(function(){ return applyCourseOfferings(p.semester); }));
       case 'saveSectionTeachers':   adminSession(); return jsonOut(withWriteLock(function(){ return saveSectionTeachers(p.map); }));

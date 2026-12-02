@@ -27,7 +27,7 @@ const AdminImport = ({ user }) => {
 
   // ── Parse "Course Offerings" Excel ───────────────────────────
   // Block format:
-  //   Row 0: "[TeacherID] อาจารย์[Name]"
+  //   Row 0: "[TeacherID] [Name]" (numeric or C-prefixed ID)
   //   Row 1: ["#", "รหัสวิชา", "ชื่อวิชา", "SEC", "ประเภท"]
   //   Row 2+: data
   const parseOfferingsFile = async (file) => {
@@ -35,35 +35,39 @@ const AdminImport = ({ user }) => {
     const ab = await file.arrayBuffer();
     const wb = XLSX.read(new Uint8Array(ab), { type: 'array' });
     const teachers = []; // {teacherId, teacherName, courses: [{courseCode, courseName, section, type}]}
-    let current = null;
+    const seen = new Set();
 
     for (const sheetName of wb.SheetNames) {
       const ws = wb.Sheets[sheetName];
       const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-      for (const row of rows) {
-        const col0 = String(row[0] || '').trim();
-
-        // Teacher header: "1100022 อาจารย์XXX" — col0 starts with digits + space + อาจารย์
-        const m = col0.match(/^(\d{6,10})\s+(.+)$/);
-        if (m && (m[2].includes('อาจารย์') || m[2].includes('ดร.') || m[2].includes('ผศ.') || m[2].includes('รศ.') || m[2].includes('ศ.'))) {
-          current = { teacherId: m[1], teacherName: m[2].trim(), courses: [] };
+      const isHeader = row => ['#','รหัสวิชา','ชื่อวิชา','SEC','ประเภท'].every((v,i) =>
+        String(row?.[i] ?? '').trim().toUpperCase() === v);
+      let current = null;
+      for (let i=0; i<rows.length; i++) {
+        const row = rows[i], col0 = String(row[0] ?? '').trim();
+        if (isHeader(rows[i+1])) {
+          const m = col0.match(/^(\d{1,7}|C\d{6})\s+(.+)$/i);
+          if (!m || row.slice(1).some(v=>String(v ?? '').trim())) throw Error('หัวกลุ่มอาจารย์ไม่ถูกต้อง: แถว ' + (i+1));
+          const id = /^\d+$/.test(m[1]) ? m[1].padStart(7,'0') : m[1].toUpperCase();
+          if (seen.has(id)) throw Error('รหัสอาจารย์ซ้ำในไฟล์: ' + id);
+          seen.add(id);
+          current = { teacherId: id, teacherName: m[2].trim(), courses: [] };
           teachers.push(current);
+          i++;
           continue;
         }
-        // Column header row — skip
-        if (col0 === '#') continue;
-        // Data row — col0 = number, col1 = courseCode
-        if (typeof row[0] === 'number' && row[1] && current) {
-          const courseCode = String(row[1]).padStart(7, '0');
-          const courseName = String(row[2] || '').trim();
-          const section    = String(row[3] || '').padStart(3, '0');
-          const type       = String(row[4] || '').trim();
-          if (courseCode && section) {
-            current.courses.push({ courseCode, courseName, section, type });
-          }
+        if (isHeader(row) || /^(?:\d{1,7}|[A-Za-z]\d+)\s+\S/.test(col0))
+          throw Error('หัวกลุ่มอาจารย์ไม่ครบ: แถว ' + (i+1));
+        if (/^\d+$/.test(col0)) {
+          const code = String(row[1] ?? '').trim(), sec = String(row[3] ?? '').trim();
+          const courseName = String(row[2] ?? '').trim();
+          if (!current || !/^\d{1,7}$/.test(code) || !/^\d{1,3}$/.test(sec) || !courseName)
+            throw Error('แถวรายวิชาอ่านไม่ได้: แถว ' + (i+1));
+          current.courses.push({courseCode:code.padStart(7,'0'), courseName, section:sec.padStart(3,'0'), type:String(row[4] ?? '').trim()});
         }
       }
     }
+    if (!teachers.length || teachers.some(t=>!t.courses.length)) throw Error('ไม่พบข้อมูลรายวิชาครบทุกกลุ่มอาจารย์');
     // Build flat map: (courseCode_section) → { courseName, teacher, teacherId, type }
     const map = {};
     teachers.forEach(t => t.courses.forEach(c => {
@@ -184,8 +188,9 @@ const AdminImport = ({ user }) => {
     setLoading(true); setPreview(null); setStep(1);
     try {
       if (tab === 'offerings') {
+        if (!/^[1-3]\/\d{4}$/.test(semester)) throw Error('กรอกภาคการศึกษาก่อนเลือกไฟล์');
         const { teachers, map } = await parseOfferingsFile(file);
-        setPreview({ teachers, map });
+        setPreview({ teachers, map, semester });
       } else if (tab === 'students') {
         const { students, courses } = await parseStudentsFile(file);
         // Auto-fill from master table (course offerings for selected semester)
@@ -250,18 +255,9 @@ const AdminImport = ({ user }) => {
     try {
       let res;
       if (tab === 'offerings') {
-        res = await window.API.saveCourseOfferings(semester, preview.map);
-        await loadOfferingsCount();
-        if (res.success) {
-          res.imported = Object.keys(preview.map).length;
-          // 🔄 Cascade-sync existing student records for this semester
-          const syncRes = await window.API.applyCourseOfferings(semester);
-          res.synced = syncRes.updated || 0;
-          // 👤 Auto-create/update teacher accounts from parsed data
-          const acctRes = await window.API.upsertTeacherAccounts(preview.teachers);
-          res.created = acctRes.created || 0;
-          res.updatedAccounts = acctRes.updated || 0;
-        }
+        if (preview.semester !== semester) throw Error('ภาคการศึกษาเปลี่ยน กรุณาเลือกไฟล์ใหม่');
+        res = await window.API.importCourseOfferings(preview.semester, preview.map, preview.teachers);
+        if (res.success) await loadOfferingsCount();
       } else if (tab === 'students') {
         const students = preview.students.map(s => {
           const key = s.courseCode + '_' + s.section;
@@ -538,12 +534,12 @@ const AdminImport = ({ user }) => {
               </div>
               {(importResult.created > 0 || importResult.updatedAccounts > 0) && (
                 <div style={{ padding:'10px 14px', background:'#f0fdf4', border:'1px solid #bbf7d0', borderRadius:8, fontSize:13, color:'#16a34a' }}>
-                  👤 สร้างบัญชีอาจารย์ใหม่ <strong>{importResult.created}</strong> บัญชี
+                  👤 เพิ่มบัญชีอาจารย์ใหม่ <strong>{importResult.created}</strong> บัญชี (ต้องตั้งรหัสผ่านก่อนเข้าใช้)
                   {importResult.updatedAccounts > 0 && <> • อัปเดตบัญชีเดิม <strong>{importResult.updatedAccounts}</strong> บัญชี</>}
-                  <div style={{ marginTop:4, fontSize:12, color:'#166534' }}>
-                    🔑 อาจารย์ Login ได้ด้วย <strong>รหัสอาจารย์</strong> เป็นทั้ง username และ password ทันที
-                  </div>
                 </div>
+              )}
+              {importResult.accountConflicts > 0 && (
+                <div style={{color:'#92400e',fontSize:13}}>ข้าม {importResult.accountConflicts} รหัสที่บัญชีซ้ำหรือบทบาทไม่ตรง โดยไม่ได้เปลี่ยนบัญชีเหล่านั้น</div>
               )}
               {importResult.synced > 0 && (
                 <div style={{ padding:'8px 14px', background:'#f0fdf4', border:'1px solid #bbf7d0', borderRadius:8, fontSize:12, color:'#16a34a' }}>
