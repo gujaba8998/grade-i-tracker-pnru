@@ -349,7 +349,7 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
                 <div style={{ overflowX:'auto' }}>
                   <table style={{ width:'100%', borderCollapse:'collapse', fontSize:14 }}>
                     <thead><tr style={{ background:'var(--surface-2)' }}>
-                      {['รหัสนักศึกษา','ชื่อ-สกุล','เกรด I','สาเหตุ','คะแนนสอบปลายภาครอบ 2','สถานะ'].map(h => (
+                      {['รหัสนักศึกษา','ชื่อ-สกุล','เกรด I','สาเหตุ','ผลสอบปลายภาครอบ 2','สถานะ'].map(h => (
                         <th key={h} style={{ padding:'10px 14px', textAlign:'left', fontSize:12, fontWeight:600, color:'var(--text-muted)', borderBottom:'1px solid var(--border)', whiteSpace:'nowrap' }}>{h}</th>
                       ))}
                     </tr></thead>
@@ -363,7 +363,7 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
                           <td style={{ padding:'10px 14px' }}><GradeBadge grade={s.bracketGrade} /></td>
                           <td style={{ padding:'10px 14px' }}><CauseBadge cause={s.cause} /></td>
                           <td style={{ padding:'10px 14px', fontSize:13 }}>
-                            {s.examScore ? <span style={{color:'#0284c7',fontWeight:600}}>{s.examScore} ({window.formatExamScore(s)})</span> : <span style={{color:'var(--text-dim)'}}>—</span>}
+                            <ExamResult s={s} />
                           </td>
                           <td style={{ padding:'10px 14px' }}><StatusBadge status={s.status} /></td>
                         </tr>

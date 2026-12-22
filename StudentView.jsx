@@ -78,9 +78,9 @@ const StudentView = ({ studentId, onBack, theme, toggleTheme }) => {
                         <CauseBadge cause={r.cause} />
                       </div>
                     </div>
-                    {r.examScore && (
+                    {examResultText(r) && (
                       <div style={{ marginTop:10, display:'inline-flex', alignItems:'center', gap:8, background:'#e0f2fe', padding:'6px 14px', borderRadius:20, fontSize:13 }}>
-                        📊 คะแนนสอบปลายภาครอบ 2: <strong>{r.examScore}</strong> ({window.formatExamScore(r)})
+                        📊 ผลสอบปลายภาครอบ 2: <strong>{examResultText(r)}</strong>{r.scoreNote !== 'ขาดสอบ' && r.examScore && <> ({window.formatExamScore(r)})</>}
                       </div>
                     )}
                   </div>

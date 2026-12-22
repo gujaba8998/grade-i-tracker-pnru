@@ -11,6 +11,49 @@ window.examStatsValues = function(rows) {
 };
 // Exported to window for use across all views
 
+// Round-2 exam outcome (examResult is calculated by the backend)
+const EXAM_RESULT_META = {
+  absent:         { label:'ขาดสอบ', color:'#b91c1c', bg:'#fef2f2' },
+  not_registered: { label:'ไม่มีรายชื่อขอสอบ', color:'#92400e', bg:'#fffbeb' },
+  other_section:  { label:'มีคะแนนในหมู่อื่น', color:'#6d28d9', bg:'#f5f3ff' },
+  waiting:        { label:'ยังไม่มีข้อมูลผลสอบ', color:'#4b5563', bg:'#f3f4f6' },
+};
+const examResultText = (s) => {
+  if (s.scoreNote === 'ขาดสอบ') return 'ขาดสอบ';
+  if (s.examScore) return String(s.examScore);
+  if (s.examResult === 'other_section') return 'มีคะแนนในหมู่ ' + s.examOtherSection;
+  return EXAM_RESULT_META[s.examResult]?.label || '';
+};
+const ExamResult = ({ s }) => {
+  const kind = s.scoreNote === 'ขาดสอบ' ? 'absent' : s.examScore ? 'scored' : s.examResult;
+  if (kind === 'scored') return <span style={{ color:'#0284c7', fontWeight:600 }}>{s.examScore}<br/><span style={{ fontSize:11, color:'var(--text-dim)' }}>= {window.formatExamScore(s)}</span></span>;
+  const m = EXAM_RESULT_META[kind];
+  if (!m) return <span style={{ color:'var(--text-dim)' }}>—</span>;
+  return <span style={{ display:'inline-block', padding:'3px 10px', borderRadius:20, fontSize:12, fontWeight:600, color:m.color, background:m.bg, border:`1px solid ${m.color}33`, whiteSpace:'nowrap' }}>{examResultText(s)}</span>;
+};
+// Totals shown when a list or score file is matched
+const ExamSummary = ({ rows }) => {
+  const count = k => rows.filter(r => r.examResult === k).length;
+  const missing = rows.filter(r => r.examResult === 'not_registered' || r.examResult === 'other_section');
+  return (
+    <Card style={{ padding:'16px 20px', marginBottom:18, textAlign:'left' }}>
+      <div style={{ fontWeight:700, color:'var(--text)', marginBottom:10 }}>ผลการจับคู่กับคะแนนสอบปลายภาครอบ 2</div>
+      <div style={{ display:'flex', gap:22, flexWrap:'wrap', fontSize:14, color:'var(--text-muted)' }}>
+        <span>มีคะแนน <strong style={{ color:'#0284c7' }}>{count('scored')}</strong></span>
+        {Object.entries(EXAM_RESULT_META).filter(([k]) => count(k) > 0).map(([k,m]) => <span key={k}>{m.label} <strong style={{ color:m.color }}>{count(k)}</strong></span>)}
+      </div>
+      {missing.length > 0 && (
+        <details style={{ marginTop:12, fontSize:13, color:'var(--text)' }}>
+          <summary style={{ cursor:'pointer', fontWeight:600 }}>ดูรายชื่อที่จับคู่คะแนนไม่ได้ ({missing.length})</summary>
+          <div style={{ maxHeight:240, overflowY:'auto', marginTop:8, lineHeight:2 }}>
+            {missing.map((r,i) => <div key={i}>{r.studentId} {r.studentName} • {r.courseCode} หมู่ {r.section} • {examResultText(r)}</div>)}
+          </div>
+        </details>
+      )}
+    </Card>
+  );
+};
+
 const STATUS_OPTIONS = {
   'ขาดสอบ':      ['รอดำเนินการ','รออาจารย์แก้เกรด','เสร็จสิ้น','ส่งงานทะเบียนแล้ว'],
   'ส่งงานไม่ครบ': ['รอดำเนินการ','ส่งงานแล้ว','รออาจารย์แก้เกรด','เสร็จสิ้น','ส่งงานทะเบียนแล้ว'],
@@ -326,6 +369,6 @@ Object.assign(window, {
   ToastProvider, ToastContext, useToast,
   useTheme, ThemeToggle, DonutChart, ProgressRing,
   Skeleton, SkeletonTable, SkeletonCards,
-  escapeHtml,
+  escapeHtml, examResultText, ExamResult, ExamSummary,
   compareSemestersDesc,
 });

@@ -284,7 +284,7 @@ const AdminStudents = ({ user }) => {
                     {col:'teacher',      label:'อาจารย์'},
                     {col:'bracketGrade', label:'เกรด I'},
                     {col:'cause',        label:'สาเหตุ'},
-                    {col:'examScore',    label:'คะแนนสอบรอบ 2'},
+                    {col:'examScore',    label:'ผลสอบรอบ 2'},
                     {col:'status',       label:'สถานะ'},
                     {col:'_action',      label:''},
                   ].map(({col,label}) => (
@@ -322,9 +322,7 @@ const AdminStudents = ({ user }) => {
                       <td style={{ padding:'10px 14px' }}><GradeBadge grade={s.bracketGrade} /></td>
                       <td style={{ padding:'10px 14px' }}><CauseBadge cause={s.cause} /></td>
                       <td style={{ padding:'10px 14px', fontSize:13 }}>
-                        {s.examScore
-                          ? <span style={{color:'#0284c7',fontWeight:600}}>{s.examScore}<br/><span style={{fontSize:11,color:'var(--text-dim)'}}>={window.formatExamScore(s)}</span></span>
-                          : <span style={{color:'var(--text-dim)'}}>—</span>}
+                        <ExamResult s={s} />
                       </td>
                       <td style={{ padding:'10px 14px' }}><StatusBadge status={s.status} /></td>
                       <td style={{ padding:'10px 14px' }}>
@@ -349,7 +347,7 @@ const AdminStudents = ({ user }) => {
               <div style={{ display:'flex', gap:8, marginTop:8 }}>
                 <GradeBadge grade={selected.bracketGrade} />
                 <CauseBadge cause={selected.cause} />
-                {selected.examScore && <span style={{fontSize:12,color:'#0284c7',alignSelf:'center'}}>คะแนนสอบ: {selected.examScore}</span>}
+                {examResultText(selected) && <span style={{fontSize:12,color:'#0284c7',alignSelf:'center'}}>ผลสอบรอบ 2: {examResultText(selected)}</span>}
               </div>
             </div>
 

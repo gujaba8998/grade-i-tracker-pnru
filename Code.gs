@@ -355,6 +355,34 @@ function teacherOfferingKeys(username, semester) {
   return keys;
 }
 
+// Adds the round-2 exam outcome to each record (calculated on read, never stored):
+// scored | absent | other_section | not_registered | waiting | ''
+function markExamResults(list) {
+  if (!list.length) return list;
+  const byKey = {}, byCourse = {}, imported = {};
+  sheetToObjects(getSheet('examScores')).forEach(function(e) {
+    const sem = normSemGAS(e.semester);
+    imported[sem] = true;
+    byKey[recordKeyGAS(e.studentId, e.courseCode, e.section, sem)] = e;
+    byCourse[recordKeyGAS(e.studentId, e.courseCode, '', sem)] = e;
+  });
+  return list.map(function(s) {
+    const row = Object.assign({}, s), sem = normSemGAS(s.semester);
+    const exam = byKey[recordKeyGAS(s.studentId, s.courseCode, s.section, sem)];
+    if (exam && !row.examScore) {
+      row.examScore = exam.rawScore; row.examScoreOutOf30 = exam.score30;
+      row.scoreMax = exam.scoreMax; row.scoreNote = exam.scoreNote;
+    }
+    const other = byCourse[recordKeyGAS(s.studentId, s.courseCode, '', sem)];
+    row.examResult = '';
+    if (row.scoreNote === 'ขาดสอบ') row.examResult = 'absent';
+    else if (row.examScore) row.examResult = 'scored';
+    else if (other) { row.examResult = 'other_section'; row.examOtherSection = normSectionGAS(other.section); }
+    else if (row.cause === 'ขาดสอบ') row.examResult = imported[sem] ? 'not_registered' : 'waiting';
+    return row;
+  });
+}
+
 function getStudents(params, session) {
   let list = sheetToObjects(getSheet('students'));
   if (params.studentId)    list = list.filter(s => String(s.studentId)  === String(params.studentId));
@@ -374,14 +402,14 @@ function getStudents(params, session) {
       return !!allowed[key];
     });
   }
-  return { success: true, data: list };
+  return { success: true, data: markExamResults(list) };
 }
 
 function lookupStudent(studentId) {
   if (!/^\d{10,15}$/.test(String(studentId || '').trim())) {
     return { success: false, error: 'รหัสนักศึกษาไม่ถูกต้อง', data: [] };
   }
-  const safeFields = ['studentId','courseCode','courseName','section','teacher','semester','bracketGrade','cause','examScore','examScoreOutOf30','scoreMax','scoreNote','status','newGrade'];
+  const safeFields = ['studentId','courseCode','courseName','section','teacher','semester','bracketGrade','cause','examScore','examScoreOutOf30','scoreMax','scoreNote','examResult','examOtherSection','status','newGrade'];
   const rows = getStudents({ studentId: String(studentId).trim() }, null).data;
   return { success: true, data: rows.map(function(row) {
     const out = {};

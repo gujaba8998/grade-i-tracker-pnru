@@ -233,7 +233,8 @@ const AdminImport = ({ user }) => {
         });
         setCourseTeachers(teacherMap);
         setCourseNames(nameMap);
-        setPreview({ students, courses, matchedFromOff, matchedFromMem, toRemove });
+        setPreview({ students, courses, matchedFromOff, matchedFromMem, toRemove,
+          examRows: window.markExamResults(students.map(s => ({ ...s, semester })), Object.values(loaded(await window.API.getExamScores({ semester })))) });
 
         const total = courses.length;
         if (matchedFromOff > 0 || matchedFromMem > 0) {
@@ -249,14 +250,18 @@ const AdminImport = ({ user }) => {
         const scores = await parseScoresFile(file);
         if (!scores.length) throw Error('ไม่พบรายการคะแนน');
         const offerings = loaded(await window.API.getCourseOfferings(semester));
-        const listed = new Set(Object.values(loaded(await window.API.getStudents({ semester }))).map(personKey));
+        const listRows = Object.values(loaded(await window.API.getStudents({ semester })));
+        const listed = new Set(listRows.map(personKey));
+        // Preview the outcome as it will be after this import (new scores win over old ones)
+        const allScores = [...Object.values(loaded(await window.API.getExamScores({ semester }))), ...scores.map(s => ({ ...s, semester }))];
+        const examRows = window.markExamResults(listRows.map(s => ({ ...s, examScore:'', scoreNote:'' })), allScores);
         const missing = {};
         scores.forEach(s => {
           const key = sectionKey(s), off = offerings[key];
           if (off && (off.teacherIds?.length || off.teacherId)) return;
           (missing[key] ||= { courseCode:s.courseCode, courseName:s.courseName, section:s.section, count:0 }).count++;
         });
-        setPreview({ scores, semester, noTeacher: Object.values(missing), notListed: scores.filter(s => !listed.has(personKey(s))) });
+        setPreview({ scores, semester, examRows, noTeacher: Object.values(missing), notListed: scores.filter(s => !listed.has(personKey(s))) });
       }
       setStep(2);
     } catch (err) {
@@ -502,6 +507,8 @@ const AdminImport = ({ user }) => {
             </>
           )}
 
+          {tab !== 'offerings' && preview.examRows?.length > 0 && <ExamSummary rows={preview.examRows} />}
+
           {tab === 'students' && clearExisting && preview.toRemove.length > 0 && (
             <div style={{ marginBottom:18, padding:'12px 16px', background:'#fef2f2', border:'1px solid #fecaca', borderRadius:8, fontSize:14, color:'#991b1b' }}>
               จะลบ <strong>{preview.toRemove.length}</strong> รายการของภาค {semester} ที่ไม่มีในไฟล์นี้ ในจำนวนนี้มีเกรดใหม่แล้ว <strong>{preview.toRemove.filter(s=>s.newGrade).length}</strong> รายการ
@@ -609,6 +616,7 @@ const AdminImport = ({ user }) => {
               )}
             </div>
           )}
+          {tab !== 'offerings' && preview?.examRows?.length > 0 && <ExamSummary rows={preview.examRows} />}
           <button onClick={reset} style={{ padding:'10px 28px', borderRadius:8, border:'none', background:'#0d2c6b', color:'#fff', cursor:'pointer', fontFamily:'Sarabun', fontSize:14, fontWeight:700 }}>นำเข้าไฟล์อื่น</button>
         </Card>
       )}
