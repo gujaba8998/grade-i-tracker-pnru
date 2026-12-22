@@ -315,7 +315,7 @@ const AdminReports = ({ user }) => {
     { key:'teacher',     label:'อาจารย์ผู้สอน' },
     { key:'bracketGrade',label:'เกรด I เดิม' },
     { key:'cause',       label:'สาเหตุ' },
-    { key:'examScore',   label:'คะแนนสอบรอบ 2' },
+    { key:'examScore',   label:'ผลสอบรอบ 2', value: r => examResultText(r) },
     { key:'newGrade',    label:'เกรดใหม่' },
     { key:'status',      label:'สถานะ' },
   ];
@@ -324,7 +324,7 @@ const AdminReports = ({ user }) => {
     if (rows.length === 0) { toast('ไม่มีข้อมูลให้ส่งออก', 'error'); return; }
     const XLSX = window.XLSX;
     const aoa = [COLS.map(c => c.label)];
-    rows.forEach(r => aoa.push(COLS.map(c => r[c.key] ?? '')));
+    rows.forEach(r => aoa.push(COLS.map(c => c.value ? c.value(r) : (r[c.key] ?? ''))));
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws['!cols'] = COLS.map(c => ({ wch: c.key === 'courseName' ? 36 : c.key === 'studentName' ? 22 : c.key === 'teacher' ? 24 : 14 }));
     const wb = XLSX.utils.book_new();
@@ -337,7 +337,7 @@ const AdminReports = ({ user }) => {
     if (rows.length === 0) { toast('ไม่มีข้อมูลให้ส่งออก', 'error'); return; }
     const win = window.open('', '_blank');
     const head = COLS.map(c => `<th>${c.label}</th>`).join('');
-    const body = rows.map(r => `<tr>${COLS.map(c => `<td>${window.escapeHtml(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('');
+    const body = rows.map(r => `<tr>${COLS.map(c => `<td>${window.escapeHtml(c.value ? c.value(r) : (r[c.key] ?? ''))}</td>`).join('')}</tr>`).join('');
     win.document.write(`<!DOCTYPE html><html lang="th"><head><meta charset="utf-8">
       <title>รายงานเกรด I ${window.escapeHtml(semester)}</title>
       <style>

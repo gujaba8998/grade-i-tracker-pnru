@@ -226,6 +226,24 @@ const DEMO_USERS = [
 // =====================================================================
 // LOCAL DATABASE (localStorage-backed, used when no GAS URL set)
 // =====================================================================
+// Same rules as markExamResults in Code.gs. Used by Demo mode and import previews.
+window.markExamResults = function(list, exams) {
+  const digits = (v, n) => String(v ?? '').replace(/\D/g,'').padStart(n,'0');
+  const course = r => [r.semester || '', String(r.studentId), digits(r.courseCode,7)].join('|');
+  const full = r => course(r) + '|' + digits(r.section,3);
+  const byKey = new Map(exams.map(e => [full(e), e])), byCourse = new Map(exams.map(e => [course(e), e]));
+  const imported = new Set(exams.map(e => e.semester));
+  return list.map(s => {
+    const row = { ...s }, exam = byKey.get(full(s)), other = byCourse.get(course(s));
+    if (exam && !row.examScore) Object.assign(row, { examScore:exam.rawScore, examScoreOutOf30:exam.score30, scoreMax:exam.scoreMax, scoreNote:exam.scoreNote });
+    row.examResult = '';
+    if (row.scoreNote === 'ขาดสอบ') row.examResult = 'absent';
+    else if (row.examScore) row.examResult = 'scored';
+    else if (other) { row.examResult = 'other_section'; row.examOtherSection = digits(other.section,3); }
+    else if (row.cause === 'ขาดสอบ') row.examResult = imported.has(s.semester) ? 'not_registered' : 'waiting';
+    return row;
+  });
+};
 const LocalDB = {
   _ver: 'v3',
   _key: k => 'grade_i_' + k,
@@ -265,7 +283,7 @@ const LocalDB = {
       const acc = Array.isArray(params.courseAccess) ? params.courseAccess : params.courseAccess.split(',');
       if (acc.length > 0 && acc[0]) list = list.filter(s => acc.includes(s.courseCode));
     }
-    return { success:true, data:list };
+    return { success:true, data:window.markExamResults(list, this._get('examScores') || []) };
   },
 
   updateStatus(p) {

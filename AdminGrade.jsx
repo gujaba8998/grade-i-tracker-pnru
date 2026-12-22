@@ -169,7 +169,7 @@ const AdminGrade = ({ user }) => {
             <table style={{ width:'100%', borderCollapse:'collapse', fontSize:14 }}>
               <thead>
                 <tr style={{ background:'var(--surface-2)' }}>
-                  {['รหัสนักศึกษา','ชื่อ-สกุล','วิชา / หมู่','อาจารย์','เกรด I เดิม','สาเหตุ','คะแนนสอบรอบ 2','สถานะ','เกรดใหม่',''].map(h => (
+                  {['รหัสนักศึกษา','ชื่อ-สกุล','วิชา / หมู่','อาจารย์','เกรด I เดิม','สาเหตุ','ผลสอบรอบ 2','สถานะ','เกรดใหม่',''].map(h => (
                     <th key={h} style={{ padding:'10px 14px', textAlign:'left', fontSize:12, fontWeight:600, color:'var(--text-muted)', borderBottom:'1px solid var(--border)', whiteSpace:'nowrap' }}>{h}</th>
                   ))}
                 </tr>
@@ -193,9 +193,7 @@ const AdminGrade = ({ user }) => {
                     <td style={{ padding:'10px 14px' }}><GradeBadge grade={s.bracketGrade} /></td>
                     <td style={{ padding:'10px 14px' }}><CauseBadge cause={s.cause} /></td>
                     <td style={{ padding:'10px 14px', fontSize:13 }}>
-                      {s.examScore
-                        ? <span style={{ color:'#0284c7', fontWeight:600 }}>{s.examScore}<br/><span style={{ fontSize:11, color:'var(--text-dim)' }}>={window.formatExamScore(s)}</span></span>
-                        : <span style={{ color:'var(--text-dim)' }}>—</span>}
+                      <ExamResult s={s} />
                     </td>
                     <td style={{ padding:'10px 14px' }}><StatusBadge status={s.status} /></td>
                     <td style={{ padding:'10px 14px' }}>
@@ -237,9 +235,9 @@ const AdminGrade = ({ user }) => {
                 <GradeBadge grade={editing.bracketGrade} />
                 <CauseBadge cause={editing.cause} />
               </div>
-              {editing.examScore && (
+              {examResultText(editing) && (
                 <div style={{ fontSize:12, color:'#0284c7', marginTop:6 }}>
-                  📊 คะแนนสอบปลายภาครอบ 2: <strong>{editing.examScore}</strong> ({window.formatExamScore(editing)})
+                  📊 คะแนนสอบปลายภาครอบ 2: <strong>{examResultText(editing)}</strong>{editing.examResult === 'scored' && <> ({window.formatExamScore(editing)})</>}
                 </div>
               )}
             </div>

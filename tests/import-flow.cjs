@@ -62,6 +62,23 @@ async function flow(scores){
   reset();T.students=sheet([HEADERS.students.slice(0,16)]);
   ctx.importStudents([{...base,studentId:'9999999999001',bracketGrade:'E'},{...base,studentId:'9999999999001',bracketGrade:'E'}],sem,false);
   assert.equal(rows('students').length,1);assert.equal(T.students.data[0].length,18);
+  // Exam outcome: same answer from the backend and the browser copy, whatever the file order
+  const html=read('index.html');
+  vm.runInContext(html.slice(html.indexOf('window.markExamResults ='),html.indexOf('const LocalDB = {')),ctx);
+  const person=(n,extra)=>({...base,studentId:'999999999900'+n,studentName:'นายทดสอบ',bracketGrade:'E',...extra});
+  const list=[person(1),person(2),person(3),person(4),person(5,{bracketGrade:'C'})];
+  const exam=[person(1),person(2,{rawScore:'0/0',score30:0,scoreNote:'ขาดสอบ'}),person(4,{section:'009'})];
+  const outcome=()=>{const r=ctx.getStudents({semester:sem}).data;
+    const local=ctx.window.markExamResults(rows('students').map(s=>({...s,examScore:'',scoreNote:''})),rows('examScores'));
+    assert.equal(Array.from(local,s=>s.examResult).join(),Array.from(r,s=>s.examResult).join());return Array.from(r,s=>s.examResult).join()};
+  const want='scored,absent,not_registered,other_section,';
+  reset();ctx.importStudents(list,sem,false);assert.equal(outcome(),'waiting,waiting,waiting,waiting,');
+  ctx.importExamScores(exam,sem);assert.equal(outcome(),want);
+  assert.equal(ctx.lookupStudent('9999999999004').data[0].examOtherSection,'009');
+  assert.equal(ctx.lookupStudent('9999999999003').data[0].examResult,'not_registered');
+  assert(!T.students.data[0].includes('examResult'),'outcome is not stored');
+  reset();ctx.importExamScores(exam,'3/2568');ctx.importStudents(list,sem,false);assert.equal(outcome(),'waiting,waiting,waiting,waiting,');
+  reset();ctx.importExamScores(exam,sem);ctx.importStudents(list,sem,false);assert.equal(outcome(),want);
   const at=process.argv.indexOf('--files');
   if(at>0){
     const load=f=>Object.values(JSON.parse(fs.readFileSync(f,'utf8'))).flat();
@@ -70,5 +87,5 @@ async function flow(scores){
     const orphan=scores.filter(s=>!off.map[s.courseCode+'_'+s.section]);
     console.log('Real workbooks: scores',scores.length,'| without a teacher',orphan.length,'in',new Set(orphan.map(s=>s.courseCode+s.section)).size,'sections');
   }
-  console.log('PASS: import order, names, statuses, kept grades, logged removals, invalid input');
+  console.log('PASS: import order, names, statuses, kept grades, logged removals, exam outcomes, invalid input');
 })().catch(e=>{console.error(e);process.exitCode=1});
