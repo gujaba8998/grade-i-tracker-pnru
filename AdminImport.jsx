@@ -12,6 +12,7 @@ const AdminImport = ({ user }) => {
   const [step, setStep] = React.useState(1);
   const [importResult, setImportResult] = React.useState(null);
   const [offeringsCount, setOfferingsCount] = React.useState({}); // semester -> count
+  const [confirmClear, setConfirmClear] = React.useState(false);
   const toast = useToast();
   const fileRef = React.useRef();
 
@@ -84,6 +85,11 @@ const AdminImport = ({ user }) => {
     return { teachers, map };
   };
 
+  // ── Shared checks before importing ──────────────────────────
+  const sectionKey = (r) => String(r.courseCode ?? '').replace(/\D/g,'').padStart(7,'0') + '_' + String(r.section ?? '').replace(/\D/g,'').padStart(3,'0');
+  const personKey = (r) => String(r.studentId) + '_' + sectionKey(r);
+  const loaded = (res) => { if (!res || !res.success) throw Error(res?.error || 'โหลดข้อมูลเดิมไม่สำเร็จ'); return res.data || {}; };
+
   // ── Parse students_i.xlsx ───────────────────────────────────
   const parseStudentsFile = async (file) => {
     const XLSX = window.XLSX;
@@ -95,7 +101,10 @@ const AdminImport = ({ user }) => {
     for (const sheetName of wb.SheetNames) {
       const ws = wb.Sheets[sheetName];
       const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+      let nameCol = 6; // documented layout; a header row overrides it
       for (const row of rows) {
+        const headerCol = row.findIndex(c => /^ชื่อ(?!วิชา|รายวิชา|อาจารย์|ผู้สอน)/.test(String(c).trim()));
+        if (headerCol >= 0 && !/\d{10,15}/.test(String(row[1]))) nameCol = headerCol;
         const col1 = row[1];
         if (/^\d{10,15}$/.test(String(col1 || '').trim())) {
           const studentId   = String(col1).trim();
@@ -106,8 +115,9 @@ const AdminImport = ({ user }) => {
           if (!bracketGrade) continue;
           const courseKey = courseCode + '_' + section;
           if (!courseMap[courseKey]) courseMap[courseKey] = { courseCode, section };
+          const nameText = String(row[nameCol] ?? '').trim().replace(/\s+/g, ' ');
           allStudents.push({
-            studentId, studentName: '',
+            studentId, studentName: /[ก-๙A-Za-z]{2,}/.test(nameText) && !/\d/.test(nameText) ? nameText : '',
             courseCode, courseName: '', section, teacher: '',
             bracketGrade,
             cause: bracketGrade === 'E' ? 'ขาดสอบ' : 'ส่งงานไม่ครบ',
@@ -192,7 +202,11 @@ const AdminImport = ({ user }) => {
         const { teachers, map } = await parseOfferingsFile(file);
         setPreview({ teachers, map, semester });
       } else if (tab === 'students') {
+        if (!/^[1-3]\/\d{4}$/.test(semester)) throw Error('กรอกภาคการศึกษาก่อนเลือกไฟล์');
         const { students, courses } = await parseStudentsFile(file);
+        if (!students.length) throw Error('ไม่พบรายชื่อนักศึกษา');
+        const inFile = new Set(students.map(personKey));
+        const toRemove = Object.values(loaded(await window.API.getStudents({ semester }))).filter(s => !inFile.has(personKey(s)));
         // Auto-fill from master table (course offerings for selected semester)
         const offRes = await window.API.getCourseOfferings(semester);
         const offerings = offRes.data || {};
@@ -219,7 +233,7 @@ const AdminImport = ({ user }) => {
         });
         setCourseTeachers(teacherMap);
         setCourseNames(nameMap);
-        setPreview({ students, courses, matchedFromOff, matchedFromMem });
+        setPreview({ students, courses, matchedFromOff, matchedFromMem, toRemove });
 
         const total = courses.length;
         if (matchedFromOff > 0 || matchedFromMem > 0) {
@@ -234,7 +248,15 @@ const AdminImport = ({ user }) => {
         if (fileSem && semester !== fileSem[1]+'/'+fileSem[2]) throw Error('ภาคที่เลือกไม่ตรงกับชื่อไฟล์');
         const scores = await parseScoresFile(file);
         if (!scores.length) throw Error('ไม่พบรายการคะแนน');
-        setPreview({ scores, semester });
+        const offerings = loaded(await window.API.getCourseOfferings(semester));
+        const listed = new Set(Object.values(loaded(await window.API.getStudents({ semester }))).map(personKey));
+        const missing = {};
+        scores.forEach(s => {
+          const key = sectionKey(s), off = offerings[key];
+          if (off && (off.teacherIds?.length || off.teacherId)) return;
+          (missing[key] ||= { courseCode:s.courseCode, courseName:s.courseName, section:s.section, count:0 }).count++;
+        });
+        setPreview({ scores, semester, noTeacher: Object.values(missing), notListed: scores.filter(s => !listed.has(personKey(s))) });
       }
       setStep(2);
     } catch (err) {
@@ -246,7 +268,12 @@ const AdminImport = ({ user }) => {
   };
 
   // ── Import handler ──────────────────────────────────────────
+  const requestImport = () => {
+    if (tab === 'students' && clearExisting && preview.toRemove.length) setConfirmClear(true);
+    else doImport();
+  };
   const doImport = async () => {
+    setConfirmClear(false);
     if (!/^[1-3]\/\d{4}$/.test(semester.trim())) {
       toast('รูปแบบภาคการศึกษาต้องเป็น เช่น 1/2569', 'error');
       return;
@@ -264,6 +291,7 @@ const AdminImport = ({ user }) => {
           return { ...s, teacher: courseTeachers[key] || '', courseName: courseNames[key] || '' };
         });
         res = await window.API.importStudents(students, semester, clearExisting);
+        if (!res.success) throw Error(res.error || 'นำเข้ารายชื่อไม่สำเร็จ');
         // 🔄 Always re-sync teacher/courseName from offerings after student import
         const syncAfter = await window.API.applyCourseOfferings(semester);
         res.synced = syncAfter.updated || 0;
@@ -278,7 +306,7 @@ const AdminImport = ({ user }) => {
         setStep(3);
         toast(`นำเข้าสำเร็จ ${res.imported} รายการ ✅`, 'success');
       } else toast(res.error || 'เกิดข้อผิดพลาด', 'error');
-    } catch (err) { console.error(err); toast('เกิดข้อผิดพลาดในการนำเข้า', 'error'); }
+    } catch (err) { console.error(err); toast('เกิดข้อผิดพลาดในการนำเข้า: ' + err.message, 'error'); }
     setImporting(false);
   };
 
@@ -326,7 +354,7 @@ const AdminImport = ({ user }) => {
               {tab === 'students' && (
                 <label style={{ display:'flex', alignItems:'center', gap:8, fontSize:14, cursor:'pointer', paddingBottom:9 }}>
                   <input type="checkbox" checked={clearExisting} onChange={e=>setClearExisting(e.target.checked)} style={{ accentColor:'#dc2626' }} />
-                  <span style={{ color:'#dc2626', fontWeight:600 }}>ล้างเฉพาะข้อมูลภาค {semester} ก่อนนำเข้า</span>
+                  <span style={{ color:'#dc2626', fontWeight:600 }}>ลบรายชื่อภาค {semester} ที่ไม่มีในไฟล์ใหม่ (เกรดและสถานะของคนที่ยังอยู่ในไฟล์ไม่หาย)</span>
                 </label>
               )}
               {tab === 'students' && (
@@ -474,6 +502,27 @@ const AdminImport = ({ user }) => {
             </>
           )}
 
+          {tab === 'students' && clearExisting && preview.toRemove.length > 0 && (
+            <div style={{ marginBottom:18, padding:'12px 16px', background:'#fef2f2', border:'1px solid #fecaca', borderRadius:8, fontSize:14, color:'#991b1b' }}>
+              จะลบ <strong>{preview.toRemove.length}</strong> รายการของภาค {semester} ที่ไม่มีในไฟล์นี้ ในจำนวนนี้มีเกรดใหม่แล้ว <strong>{preview.toRemove.filter(s=>s.newGrade).length}</strong> รายการ
+            </div>
+          )}
+
+          {tab === 'scores' && preview.noTeacher?.length > 0 && (
+            <div style={{ marginBottom:18, padding:'14px 18px', background:'#fef2f2', border:'1px solid #fecaca', borderRadius:8, fontSize:14, color:'#991b1b', lineHeight:1.8 }}>
+              <strong>⚠️ คะแนน {preview.noTeacher.reduce((n,c)=>n+c.count,0)} รายการยังไม่มีอาจารย์คนใดเห็น</strong> เพราะหมู่เหล่านี้ไม่มีในรายวิชาเปิดสอนภาค {semester}
+              <ul style={{ margin:'6px 0', paddingLeft:22 }}>
+                {preview.noTeacher.map(c => <li key={sectionKey(c)}>{c.courseCode} {c.courseName} หมู่ {c.section} ({c.count} คน)</li>)}
+              </ul>
+              นำเข้าคะแนนต่อได้ เมื่อเพิ่มหมู่เหล่านี้ในรายวิชาเปิดสอนแล้ว อาจารย์จะเห็นคะแนนทันที
+            </div>
+          )}
+          {tab === 'scores' && preview.notListed?.length > 0 && (
+            <div style={{ marginBottom:18, padding:'12px 16px', background:'#fffbeb', border:'1px solid #fde68a', borderRadius:8, fontSize:14, color:'#92400e' }}>
+              มีคะแนน <strong>{preview.notListed.length}</strong> รายการที่ไม่อยู่ในรายชื่อติด I ภาค {semester} อาจารย์ยังเห็นคะแนนได้ และระบบจะเติมคะแนนให้เองเมื่อนำเข้ารายชื่อภายหลัง
+            </div>
+          )}
+
           {/* ── SCORES Preview ── */}
           {tab === 'scores' && preview.scores && (
             <Card style={{ overflow:'hidden', marginBottom:18 }}>
@@ -508,7 +557,7 @@ const AdminImport = ({ user }) => {
 
           <div style={{ display:'flex', gap:12, justifyContent:'flex-end' }}>
             <button onClick={reset} style={{ padding:'10px 22px', borderRadius:8, border:'1px solid var(--border)', background:'var(--surface)', cursor:'pointer', fontFamily:'Sarabun', fontSize:14 }}>← เริ่มใหม่</button>
-            <button onClick={doImport} disabled={importing} style={{ padding:'10px 24px', borderRadius:8, border:'none', background: importing?'var(--text-dim)':'#0d2c6b', color:'#fff', cursor:importing?'not-allowed':'pointer', fontFamily:'Sarabun', fontSize:14, fontWeight:700 }}>
+            <button onClick={requestImport} disabled={importing} style={{ padding:'10px 24px', borderRadius:8, border:'none', background: importing?'var(--text-dim)':'#0d2c6b', color:'#fff', cursor:importing?'not-allowed':'pointer', fontFamily:'Sarabun', fontSize:14, fontWeight:700 }}>
               {importing ? 'กำลังนำเข้า...' : (
                 tab === 'offerings' ? `บันทึก ${Object.keys(preview.map||{}).length} รายวิชา (ภาค ${semester})` :
                 tab === 'students'  ? `นำเข้า ${preview.students?.length||0} รายการ` :
@@ -527,6 +576,18 @@ const AdminImport = ({ user }) => {
           <div style={{ fontSize:15, color:'var(--text-muted)', marginBottom:24 }}>
             {tab === 'offerings' ? `บันทึกรายวิชาเปิดสอนภาค ${semester}` : 'นำเข้าข้อมูล'} ทั้งหมด <strong>{importResult.imported}</strong> รายการเรียบร้อย
           </div>
+          {tab === 'students' && (
+            <div style={{ marginBottom:20, fontSize:14, color:'var(--text-muted)' }}>
+              เพิ่มใหม่ {importResult.created || 0} • อัปเดต {importResult.updated || 0} • ลบ {importResult.removed || 0} • ข้าม {importResult.skipped || 0}
+            </div>
+          )}
+          {tab === 'scores' && (
+            <div style={{ marginBottom:20, fontSize:14, lineHeight:1.9, color:'var(--text-muted)' }}>
+              <div>ตรงกับรายชื่อติด I <strong>{importResult.matched}</strong> รายการ • ไม่พบในรายชื่อ <strong>{importResult.unmatched}</strong> รายการ</div>
+              {importResult.advanced > 0 && <div>เปลี่ยนสถานะเป็น "รออาจารย์แก้เกรด" ให้แล้ว <strong>{importResult.advanced}</strong> รายการ</div>}
+              {preview?.noTeacher?.length > 0 && <div style={{ color:'#dc2626', fontWeight:600 }}>ยังไม่มีอาจารย์ผู้สอน: {preview.noTeacher.map(c => c.courseCode + ' หมู่ ' + c.section).join(', ')}</div>}
+            </div>
+          )}
           {tab === 'offerings' && (
             <div style={{ marginBottom:20, display:'flex', flexDirection:'column', gap:8 }}>
               <div style={{ fontSize:13, color:'#7c3aed' }}>
@@ -551,6 +612,9 @@ const AdminImport = ({ user }) => {
           <button onClick={reset} style={{ padding:'10px 28px', borderRadius:8, border:'none', background:'#0d2c6b', color:'#fff', cursor:'pointer', fontFamily:'Sarabun', fontSize:14, fontWeight:700 }}>นำเข้าไฟล์อื่น</button>
         </Card>
       )}
+      <ConfirmDialog open={confirmClear} danger title={`ลบ ${preview?.toRemove?.length || 0} รายการ?`}
+        message={`รายการของภาค ${semester} ที่ไม่มีในไฟล์ใหม่จะถูกลบ รวมเกรดใหม่ที่บันทึกไว้ ${preview?.toRemove?.filter(s=>s.newGrade).length || 0} รายการ ข้อมูลที่ลบจะถูกจดไว้ในประวัติการแก้ไข`}
+        onConfirm={doImport} onCancel={()=>setConfirmClear(false)} />
     </div>
   );
 };

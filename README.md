@@ -35,7 +35,7 @@ Unlike a typical design handoff, these files are the **actual production impleme
 - **Teacher section visibility**: must match by normalized `courseCode + section`, not raw import strings — padding/format differs between the offerings import and student import.
 - **Authoritative record key**: every student update/import/score match must use `semester + studentId + courseCode + section`. Omitting semester or course/section can update the wrong historical record.
 - **API security**: all staff reads and every mutation require a short-lived session token and server-side role checks. Login and data calls use POST so passwords/tokens are not placed in query strings. Student lookup uses a separate read-only endpoint returning a limited field set.
-- **Imports**: student import is an upsert. "Clear existing" removes only the selected semester. Score imports match the full authoritative record key and return matched/unmatched counts.
+- **Imports**: student import is an upsert and never blanks an existing name. "Clear existing" removes only records of the selected semester that are missing from the new file, and logs each removal. Lists and scores can be imported in either order; a non-absent score moves "รอดำเนินการ" to "รออาจารย์แก้เกรด". Score imports match the full authoritative record key and return matched/unmatched counts. Run `node tests/import-flow.cjs` after changes.
 
 ## Files in this bundle
 - `index.html` — shell: theme CSS vars, demo/local data + `LocalDB`, `window.API` (GAS/local router), `AdminSettings` component, root `App` component and role routing.
