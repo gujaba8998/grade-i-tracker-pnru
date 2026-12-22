@@ -340,24 +340,33 @@ const LocalDB = {
     return { success:true };
   },
 
+  _statusWithScore: (status, note) => (!status || status === 'รอดำเนินการ') && note !== 'ขาดสอบ' ? 'รออาจารย์แก้เกรด' : (status || 'รอดำเนินการ'),
+
   importStudents(students, semester, clear) {
     let list = this._get('students') || [];
-    if (clear) list = list.filter(s => s.semester !== semester);
-    let created = 0, updated = 0, skipped = 0;
-    students.forEach(s => {
-      const incoming = { ...s, semester: semester || s.semester, courseCode:String(s.courseCode||'').replace(/\D/g,'').padStart(7,'0'), section:String(s.section||'').replace(/\D/g,'').padStart(3,'0') };
-      if (!incoming.studentId || !incoming.courseCode || !incoming.section || !incoming.bracketGrade) { skipped++; return; }
-      const idx = list.findIndex(x => this._recordKey(x) === this._recordKey(incoming));
-      if (idx >= 0) {
-        list[idx] = { ...list[idx], studentName:incoming.studentName, courseName:incoming.courseName, teacher:incoming.teacher, bracketGrade:incoming.bracketGrade, cause:incoming.bracketGrade === 'E' ? 'ขาดสอบ' : 'ส่งงานไม่ครบ' };
-        updated++;
-      } else {
-        list.push({ ...incoming, status: incoming.status || 'รอดำเนินการ' });
-        created++;
-      }
+    const pad = s => ({ ...s, semester: semester || s.semester, courseCode:String(s.courseCode||'').replace(/\D/g,'').padStart(7,'0'), section:String(s.section||'').replace(/\D/g,'').padStart(3,'0') });
+    const rows = (students || []).filter(s => s.studentId && s.courseCode && s.section && s.bracketGrade).map(pad);
+    const skipped = (students || []).length - rows.length;
+    if (!rows.length) return { success:false, error:'ไม่พบรายชื่อที่นำเข้าได้ ไม่มีการเปลี่ยนแปลงข้อมูล' };
+    let created = 0, updated = 0, removed = 0;
+    if (clear) {
+      const keys = new Set(rows.map(s => this._recordKey(s)));
+      const gone = list.filter(s => s.semester === semester && !keys.has(this._recordKey(s)));
+      gone.forEach(s => this._log({ action:'ลบรายชื่อ', studentId:s.studentId, studentName:s.studentName, courseCode:s.courseCode, section:s.section, semester, field:'สถานะ / เกรดใหม่', from:(s.status||'-')+' / '+(s.newGrade||'-'), to:'ลบออก', by:'Admin' }));
+      list = list.filter(s => !gone.includes(s));
+      removed = gone.length;
+    }
+    const exams = this._get('examScores') || [];
+    rows.forEach(incoming => {
+      const key = this._recordKey(incoming);
+      const old = list.find(x => this._recordKey(x) === key), exam = exams.find(x => this._recordKey(x) === key);
+      const next = { ...incoming, ...old, bracketGrade:incoming.bracketGrade, cause:incoming.bracketGrade === 'E' ? 'ขาดสอบ' : 'ส่งงานไม่ครบ',
+        studentName:incoming.studentName || old?.studentName || exam?.studentName || '', courseName:incoming.courseName || old?.courseName || '', teacher:incoming.teacher || old?.teacher || '', status:old?.status || 'รอดำเนินการ' };
+      if (exam && !next.examScore) Object.assign(next, { examScore:exam.rawScore, examScoreOutOf30:exam.score30, scoreMax:exam.scoreMax, scoreNote:exam.scoreNote, status:this._statusWithScore(next.status, exam.scoreNote) });
+      if (old) { list[list.indexOf(old)] = next; updated++; } else { list.push(next); created++; }
     });
     this._set('students', list);
-    return { success:true, imported:created+updated, created, updated, skipped };
+    return { success:true, imported:created+updated, created, updated, skipped, removed };
   },
 
   importExamScores(scores, semester) {
@@ -372,7 +381,7 @@ const LocalDB = {
 
     // Also update student records (existing behavior) — only students in matching semester
     const list = this._get('students') || [];
-    let matched = 0, unmatched = 0;
+    let matched = 0, unmatched = 0, advanced = 0;
     tagged.forEach(sc => {
       const s = list.find(x => this._recordKey(x) === this._recordKey(sc));
       if (s) {
@@ -381,11 +390,13 @@ const LocalDB = {
         s.examScoreOutOf30 = sc.score30;
         s.scoreMax = sc.scoreMax;
         s.scoreNote = sc.scoreNote;
+        const status = this._statusWithScore(s.status, sc.scoreNote);
+        if (status !== s.status) { s.status = status; if (status === 'รออาจารย์แก้เกรด') advanced++; }
         matched++;
       } else unmatched++;
     });
     this._set('students', list);
-    return { success:true, imported:scores.length, matched, unmatched };
+    return { success:true, imported:scores.length, matched, unmatched, advanced };
   },
 
   getExamScores(params) {
@@ -616,8 +627,19 @@ window.API = {
   async clearLogs()       { return this.isDemo ? LocalDB.clearLogs()         : this._gasPost({action:'clearLogs'}); },
   async getSettings()     { return this.isDemo ? LocalDB.getSettings()       : this._gas({action:'getSettings'}); },
   async updateSettings(p) { return this.isDemo ? LocalDB.updateSettings(p)   : this._gasPost({action:'updateSettings',patch:p}); },
-  // Backup/restore only operate on local data (GAS data lives in Sheets directly)
-  exportAll()             { return LocalDB.exportAll(); },
+  // Backup reads the live data when connected to Sheets. Restore/clear are Demo only.
+  async exportAll() {
+    if (this.isDemo) return LocalDB.exportAll();
+    const parts = { students:()=>this.getStudents({}), examScores:()=>this.getExamScores({}), users:()=>this.getUsers(), courseOfferings:()=>this.getCourseOfferings(),
+      sectionTeachers:()=>this.getSectionTeachers(), logs:()=>this.getLogs({}), settings:()=>this.getSettings() };
+    const data = {};
+    for (const [key, load] of Object.entries(parts)) {
+      const res = await load();
+      if (!res || !res.success) throw new Error(res?.error || 'อ่านข้อมูล ' + key + ' ไม่สำเร็จ');
+      data[key] = res.data;
+    }
+    return { version:1, source:'google-sheets', exportedAt:new Date().toISOString(), data };
+  },
   importAll(dump)         { return LocalDB.importAll(dump); },
   clearAll()              { return LocalDB.clearAll(); },
   resetDemo()             { return LocalDB.resetDemo(); },
@@ -640,6 +662,7 @@ const AdminSettings = ({ user }) => {
   const [savingEdit, setSavingEdit] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState(null); // 'clear' | 'reset' | null
   const [settings, setSettings] = React.useState({});
+  const [backingUp, setBackingUp] = React.useState(false);
   const restoreRef = React.useRef();
   const toast = useToast();
 
@@ -703,8 +726,12 @@ const AdminSettings = ({ user }) => {
   };
 
   // ── Backup / Restore / Clear ──────────────────────────────────
-  const handleBackup = () => {
-    const dump = window.API.exportAll();
+  const handleBackup = async () => {
+    setBackingUp(true);
+    let dump;
+    try { dump = await window.API.exportAll(); }
+    catch (err) { toast('สำรองข้อมูลไม่สำเร็จ: ' + err.message, 'error'); return; }
+    finally { setBackingUp(false); }
     const blob = new Blob([JSON.stringify(dump, null, 2)], { type:'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -712,7 +739,7 @@ const AdminSettings = ({ user }) => {
     a.download = `backup-grade-i_${new Date().toISOString().slice(0,10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast('สำรองข้อมูลเรียบร้อย ✅', 'success');
+    toast(`สำรองข้อมูลแล้ว: รายชื่อ ${(dump.data.students||[]).length} • คะแนน ${(dump.data.examScores||[]).length} รายการ ✅`, 'success');
   };
 
   const handleRestore = (e) => {
@@ -782,14 +809,16 @@ const AdminSettings = ({ user }) => {
       <Card style={{ padding:'20px 22px', marginBottom:24 }}>
         <div style={{ fontWeight:700, color:'var(--text)', marginBottom:4 }}>💾 สำรอง / กู้คืน / ล้างข้อมูล</div>
         <div style={{ fontSize:13, color:'var(--text-muted)', marginBottom:16 }}>
-          สำรองข้อมูลทั้งระบบเป็นไฟล์ JSON เพื่อกันข้อมูลหาย (โดยเฉพาะใน Demo Mode) และกู้คืนเมื่อย้ายเครื่องหรือเปิดเทอมใหม่
+          {window.API.isDemo
+            ? 'สำรองและกู้คืนข้อมูลตัวอย่างที่เก็บในเบราว์เซอร์นี้'
+            : 'ดาวน์โหลดข้อมูลจริงจาก Google Sheets (ไม่รวมรหัสผ่าน) ไฟล์มีข้อมูลส่วนบุคคล กรุณาเก็บในที่ปลอดภัย หากต้องการกู้คืน ให้ใช้ประวัติเวอร์ชันของ Google Sheets'}
         </div>
         <div style={{ display:'flex', gap:12, flexWrap:'wrap', marginBottom:18 }}>
-          <button onClick={handleBackup} style={{ flex:1, minWidth:160, padding:'12px 16px', borderRadius:10, border:'1px solid #0d2c6b', background:'var(--surface)', color:'#0d2c6b', cursor:'pointer', fontFamily:'Sarabun', fontWeight:600, fontSize:14, display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}>⬇️ สำรองข้อมูล (Export JSON)</button>
-          <button onClick={()=>restoreRef.current?.click()} style={{ flex:1, minWidth:160, padding:'12px 16px', borderRadius:10, border:'1px solid #16a34a', background:'var(--surface)', color:'#16a34a', cursor:'pointer', fontFamily:'Sarabun', fontWeight:600, fontSize:14, display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}>⬆️ กู้คืนข้อมูล (Import JSON)</button>
+          <button onClick={handleBackup} disabled={backingUp} style={{ flex:1, minWidth:160, padding:'12px 16px', borderRadius:10, border:'1px solid #0d2c6b', background:'var(--surface)', color:'#0d2c6b', cursor:'pointer', fontFamily:'Sarabun', fontWeight:600, fontSize:14, display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}>{backingUp ? 'กำลังอ่านข้อมูล...' : '⬇️ สำรองข้อมูล (Export JSON)'}</button>
+          {window.API.isDemo && <button onClick={()=>restoreRef.current?.click()} style={{ flex:1, minWidth:160, padding:'12px 16px', borderRadius:10, border:'1px solid #16a34a', background:'var(--surface)', color:'#16a34a', cursor:'pointer', fontFamily:'Sarabun', fontWeight:600, fontSize:14, display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}>⬆️ กู้คืนข้อมูล (Import JSON)</button>}
           <input ref={restoreRef} type="file" accept=".json,application/json" onChange={handleRestore} style={{ display:'none' }} />
         </div>
-        <div style={{ borderTop:'1px solid var(--border-soft)', paddingTop:16 }}>
+        {window.API.isDemo && <div style={{ borderTop:'1px solid var(--border-soft)', paddingTop:16 }}>
           <div style={{ fontSize:13, fontWeight:600, color:'#dc2626', marginBottom:10 }}>⚠️ Danger Zone</div>
           <div style={{ display:'flex', gap:12, flexWrap:'wrap' }}>
             <button onClick={()=>setConfirmAction('clear')} style={{ padding:'9px 16px', borderRadius:8, border:'1px solid #fca5a5', background:'var(--surface)', color:'#dc2626', cursor:'pointer', fontFamily:'Sarabun', fontSize:13 }}>🗑️ ล้างข้อมูลทดสอบทั้งหมด</button>
@@ -798,7 +827,7 @@ const AdminSettings = ({ user }) => {
           <div style={{ fontSize:12, color:'var(--text-dim)', marginTop:10 }}>
             "ล้างข้อมูลทดสอบ" จะลบ นักศึกษา / คะแนน / รายวิชา / ประวัติ ทั้งหมด (คงบัญชีผู้ใช้ไว้) — ใช้ก่อนเริ่มใช้งานจริง
           </div>
-        </div>
+        </div>}
       </Card>
 
       {/* User Management */}

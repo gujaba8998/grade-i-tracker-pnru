@@ -142,6 +142,14 @@ function addLog(action, studentId, studentName, courseCode, section, semester, f
   ]);
 }
 
+// Write many audit rows in one call; keep semester as text ("1/2569" is not a date).
+function addLogs(rows) {
+  if (!rows.length) return;
+  const sheet = getSheet('log'), start = sheet.getLastRow() + 1;
+  sheet.getRange(start, SHEET_HEADERS.log.indexOf('semester') + 1, rows.length, 1).setNumberFormat('@');
+  sheet.getRange(start, 1, rows.length, SHEET_HEADERS.log.length).setValues(rows);
+}
+
 function getLogs(p) {
   const sheet = getSheet('log');
   const data = sheet.getDataRange().getValues();
@@ -423,66 +431,116 @@ function updateStatus(payload) {
   return { success: false, error: 'ไม่พบข้อมูลนักศึกษา' };
 }
 
-function importStudents(students, semester, clearExisting) {
-  const sheet = getSheet('students');
+const STATUS_PENDING = 'รอดำเนินการ', STATUS_WAIT_GRADE = 'รออาจารย์แก้เกรด';
+
+// A real score means the record is ready for the teacher. Absent students and
+// records that are already further along keep their current status.
+function statusWithScore(status, scoreNote) {
+  const current = status || STATUS_PENDING;
+  return current === STATUS_PENDING && scoreNote !== 'ขาดสอบ' ? STATUS_WAIT_GRADE : current;
+}
+
+function importStudents(students, semester, clearExisting, by) {
   const targetSemester = normSemGAS(semester);
-  if (!targetSemester) return { success: false, error: 'กรุณาระบุภาคการศึกษา' };
-  if (clearExisting && sheet.getLastRow() > 1) {
-    const existingData = sheet.getDataRange().getValues();
-    const semCol = existingData[0].indexOf('semester');
-    for (let i = existingData.length - 1; i >= 1; i--) {
-      if (normSemGAS(existingData[i][semCol]) === targetSemester) sheet.deleteRow(i + 1);
-    }
-  }
-  const now = new Date().toISOString();
-  const current = sheet.getDataRange().getValues();
-  const headers = current[0];
+  if (!/^[1-3]\/\d{4}$/.test(targetSemester)) return { success: false, error: 'กรุณาระบุภาคการศึกษา' };
+  const incoming = new Map();
+  let created = 0, updated = 0, skipped = 0, removed = 0;
+  (students || []).forEach(function(s) {
+    const record = {
+      studentId: String(s.studentId || '').trim(), studentName: String(s.studentName || '').trim(),
+      courseCode: normCourseGAS(s.courseCode), courseName: s.courseName || '',
+      section: normSectionGAS(s.section), teacher: s.teacher || '',
+      bracketGrade: String(s.bracketGrade || '').trim().toUpperCase()
+    };
+    const key = recordKeyGAS(record.studentId, record.courseCode, record.section, targetSemester);
+    if (!record.studentId || !record.courseCode || !record.section || !record.bracketGrade || incoming.has(key)) { skipped++; return; }
+    record.cause = record.bracketGrade === 'E' ? 'ขาดสอบ' : 'ส่งงานไม่ครบ';
+    incoming.set(key, record);
+  });
+  // Never let an empty or unreadable file clear a semester.
+  if (!incoming.size) return { success: false, error: 'ไม่พบรายชื่อที่นำเข้าได้ ไม่มีการเปลี่ยนแปลงข้อมูล' };
+
+  const sheet = getSheet('students');
+  const headers = ensureScoreColumns(sheet);
   const col = name => headers.indexOf(name);
-  const existingByKey = {};
-  for (let i = 1; i < current.length; i++) {
-    const key = recordKeyGAS(current[i][col('studentId')], current[i][col('courseCode')], current[i][col('section')], current[i][col('semester')]);
-    if (!existingByKey[key]) existingByKey[key] = i + 1;
+  const now = new Date().toISOString(), logs = [];
+  const rowKey = row => recordKeyGAS(row[col('studentId')], row[col('courseCode')], row[col('section')], row[col('semester')]);
+  let current = sheet.getDataRange().getValues();
+
+  // "Clear" removes only records of this semester that are missing from the new
+  // file, so grades and statuses already recorded for the others are kept.
+  if (clearExisting) {
+    for (let i = current.length - 1; i >= 1; i--) {
+      const row = current[i];
+      if (normSemGAS(row[col('semester')]) !== targetSemester || incoming.has(rowKey(row))) continue;
+      logs.push([now, 'ลบรายชื่อ', String(row[col('studentId')]), String(row[col('studentName')] || ''),
+        normCourseGAS(row[col('courseCode')]), normSectionGAS(row[col('section')]), targetSemester,
+        'สถานะ / เกรดใหม่', String(row[col('status')] || '-') + ' / ' + String(row[col('newGrade')] || '-'), 'ลบออก', by || 'Admin']);
+      sheet.deleteRow(i + 1);
+      removed++;
+    }
+    if (removed) current = sheet.getDataRange().getValues();
   }
 
+  const existingByKey = {};
+  for (let i = 1; i < current.length; i++) {
+    const key = rowKey(current[i]);
+    if (!existingByKey[key]) existingByKey[key] = i;
+  }
+  // Scores may have been imported before this list.
+  const scoreByKey = {};
+  sheetToObjects(getSheet('examScores')).forEach(function(e) {
+    const key = recordKeyGAS(e.studentId, e.courseCode, e.section, e.semester);
+    if (incoming.has(key)) scoreByKey[key] = e;
+  });
+
   const rows = [];
-  let created = 0, updated = 0, skipped = 0;
-  (students || []).forEach(function(s) {
-    const studentId = String(s.studentId || '').trim();
-    const courseCode = normCourseGAS(s.courseCode);
-    const section = normSectionGAS(s.section);
-    const bracketGrade = String(s.bracketGrade || '').trim().toUpperCase();
-    if (!studentId || !courseCode || !section || !bracketGrade) { skipped++; return; }
-    const key = recordKeyGAS(studentId, courseCode, section, targetSemester);
-    const rowNumber = existingByKey[key];
-    const cause = bracketGrade === 'E' ? 'ขาดสอบ' : 'ส่งงานไม่ครบ';
-    if (rowNumber) {
-      const values = {
-        studentName: s.studentName || '', courseName: s.courseName || '',
-        teacher: s.teacher || '', bracketGrade: bracketGrade, cause: cause
-      };
+  incoming.forEach(function(record, key) {
+    const exam = scoreByKey[key], index = existingByKey[key];
+    const old = index ? current[index] : null;
+    const read = name => old && col(name) >= 0 ? old[col(name)] : '';
+    const values = { bracketGrade: record.bracketGrade, cause: record.cause };
+    // A blank in the file never erases a value we already have.
+    const studentName = record.studentName || read('studentName') || (exam && exam.studentName) || '';
+    if (studentName) values.studentName = studentName;
+    if (record.courseName) values.courseName = record.courseName;
+    if (record.teacher) values.teacher = record.teacher;
+    if (exam && !read('examScore')) {
+      values.examScore = exam.rawScore; values.examScoreOutOf30 = exam.score30;
+      values.scoreMax = exam.scoreMax === undefined ? '' : exam.scoreMax;
+      values.scoreNote = exam.scoreNote || '';
+      values.status = statusWithScore(read('status'), values.scoreNote);
+      if (old && values.status !== read('status')) {
+        values.statusUpdatedAt = now; values.statusUpdatedBy = 'System';
+        logs.push([now, 'เปลี่ยนสถานะ', record.studentId, studentName, record.courseCode, record.section,
+          targetSemester, 'สถานะ', String(read('status') || '-'), values.status, 'System (นำเข้ารายชื่อ)']);
+      }
+    }
+    if (old) {
       Object.keys(values).forEach(function(name) {
-        if (col(name) >= 0) sheet.getRange(rowNumber, col(name) + 1).setValue(values[name]);
+        if (col(name) < 0 || String(read(name)) === String(values[name])) return;
+        const cell = sheet.getRange(index + 1, col(name) + 1);
+        if (name === 'examScore' || name === 'scoreNote') cell.setNumberFormat('@');
+        cell.setValue(values[name]);
       });
       updated++;
       return;
     }
-    rows.push([
-      studentId, s.studentName || '', courseCode, s.courseName || '',
-      section, s.teacher || '', targetSemester,
-      bracketGrade, cause, s.examScore || '', s.examScoreOutOf30 || 0,
-      s.status || 'รอดำเนินการ', s.newGrade || '', now, 'System', s.notes || ''
-    ]);
-    existingByKey[key] = -1;
+    const row = Object.assign({ examScore: '', examScoreOutOf30: 0, status: STATUS_PENDING, newGrade: '', notes: '' },
+      record, values, { semester: targetSemester, statusUpdatedAt: now, statusUpdatedBy: 'System' });
+    rows.push(headers.map(name => row[name] === undefined ? '' : row[name]));
     created++;
   });
   if (rows.length > 0) {
     const startRow = sheet.getLastRow() + 1;
-    // Force semester column (index 6 → col 7) to plain text BEFORE writing
-    const semColIdx = SHEET_HEADERS.students.indexOf('semester');
-    if (semColIdx > -1) sheet.getRange(startRow, semColIdx + 1, rows.length, 1).setNumberFormat('@');
-    sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
+    // Plain text BEFORE writing: keeps leading zeros and stops "1/2569" or "5/20" becoming dates.
+    ['studentId','courseCode','section','semester','examScore','scoreNote'].forEach(function(name) {
+      if (col(name) >= 0) sheet.getRange(startRow, col(name) + 1, rows.length, 1).setNumberFormat('@');
+    });
+    sheet.getRange(startRow, 1, rows.length, headers.length).setValues(rows);
   }
-  return { success: true, imported: created + updated, created: created, updated: updated, skipped: skipped };
+  addLogs(logs);
+  return { success: true, imported: created + updated, created: created, updated: updated, skipped: skipped, removed: removed };
 }
 
 // ======== Exam Scores ========
@@ -523,13 +581,14 @@ function importExamScores(scores, semester) {
       if (positions.has(k)) return {error:'พบหลายแถวในชีตสำหรับนักศึกษา วิชา หมู่ และภาคเดียวกัน ไม่มีการนำเข้า'};
       positions.set(k,i+1);
     }
-    return {positions};
+    return {positions,data};
   }
   const e = index(exams,SHEET_HEADERS.examScores.filter(f=>!['scoreMax','scoreNote'].includes(f)));
   const st = index(students,['studentId','courseCode','section','semester','examScore','examScoreOutOf30']);
   if (e.error || st.error) return fail(e.error || st.error);
   const eh = ensureScoreColumns(exams), sh = ensureScoreColumns(students);
-  const now = new Date().toISOString(), additions = [], examUpdates=[], studentUpdates=[];
+  const now = new Date().toISOString(), additions = [], examUpdates=[], studentUpdates=[], logs=[];
+  let advanced = 0;
   for (const [k,s] of incoming) {
     const fields = {rawScore:String(s.rawScore || ''),score30:s.score30,scoreMax:s.scoreMax,
       scoreNote:String(s.scoreNote || ''),importedAt:now};
@@ -540,8 +599,24 @@ function importExamScores(scores, semester) {
         section:normSectionGAS(s.section), semester};
       additions.push(eh.map(f=>record[f] ?? ''));
     }
-    if (st.positions.has(k)) studentUpdates.push([st.positions.get(k),{examScore:fields.rawScore,
-      examScoreOutOf30:s.score30, scoreMax:s.scoreMax, scoreNote:fields.scoreNote}]);
+    if (st.positions.has(k)) {
+      const rowNumber = st.positions.get(k);
+      const read = f => st.data[rowNumber-1][sh.indexOf(f)] ?? '';
+      const patch = {examScore:fields.rawScore, examScoreOutOf30:s.score30, scoreMax:s.scoreMax, scoreNote:fields.scoreNote};
+      // Every patch carries the same fields because adjacent rows are written together.
+      if (sh.includes('studentName')) patch.studentName = read('studentName') || String(s.studentName||'');
+      if (['status','statusUpdatedAt','statusUpdatedBy'].every(f=>sh.includes(f))) {
+        const before = read('status');
+        patch.status = statusWithScore(before, fields.scoreNote);
+        const changed = patch.status !== before;
+        patch.statusUpdatedAt = changed ? now : read('statusUpdatedAt');
+        patch.statusUpdatedBy = changed ? 'System' : read('statusUpdatedBy');
+        if (changed && before !== '') logs.push([now,'เปลี่ยนสถานะ',String(s.studentId),String(patch.studentName||''),normCourseGAS(s.courseCode),
+          normSectionGAS(s.section),semester,'สถานะ',String(before),patch.status,'System (นำเข้าคะแนน)']);
+        if (changed && patch.status === STATUS_WAIT_GRADE) advanced++;
+      }
+      studentUpdates.push([rowNumber,patch]);
+    }
   }
   // Batch adjacent matching rows per field. Never rewrite unrelated rows or custom columns.
   function writeFields(sheet,h,updates) {
@@ -566,8 +641,9 @@ function importExamScores(scores, semester) {
   }
   writeFields(exams,eh,examUpdates);
   writeFields(students,sh,studentUpdates);
+  addLogs(logs);
   return {success:true,imported:incoming.size,matched:studentUpdates.length,unmatched:incoming.size-studentUpdates.length,
-    created:additions.length,updated:examUpdates.length,skipped:0};
+    created:additions.length,updated:examUpdates.length,skipped:0,advanced};
 }
 
 function getExamScores(params, session) {
@@ -859,7 +935,7 @@ function doPost(e) {
       case 'updateStatus':          adminSession(); p.by = getSession(p.token).displayName; return jsonOut(withWriteLock(function(){ return updateStatus(p); }));
       case 'clearLogs':             adminSession(); return jsonOut(withWriteLock(clearLogs));
       case 'updateSettings':        adminSession(); return jsonOut(withWriteLock(function(){ return updateSettings(p.patch); }));
-      case 'importStudents':        adminSession(); return jsonOut(withWriteLock(function(){ return importStudents(p.students, p.semester, p.clearExisting); }));
+      case 'importStudents':        p.by = adminSession().displayName; return jsonOut(withWriteLock(function(){ return importStudents(p.students, p.semester, p.clearExisting, p.by); }));
       case 'importExamScores':      adminSession(); return jsonOut({success:false,error:'กรุณารีเฟรชหน้าเว็บก่อนนำเข้าคะแนน'});
       case 'upsertExamScoresV2':    adminSession(); return jsonOut(withWriteLock(function(){ return importExamScores(p.scores, p.semester); }));
       case 'addUser':               adminSession(); return jsonOut(withWriteLock(function(){ return addUser(p.user); }));

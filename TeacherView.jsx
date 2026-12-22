@@ -17,6 +17,10 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
   const [scoreLoading, setScoreLoading] = React.useState(false);
   const [scoreSemester, setScoreSemester] = React.useState('');
 
+  // Reading size for this device
+  const [textScale, setTextScale] = React.useState(() => Number(localStorage.getItem('grade_i_teacher_scale')) || 1.3);
+  const changeScale = (v) => { setTextScale(v); localStorage.setItem('grade_i_teacher_scale', String(v)); };
+
   const teacherId = user.username; // rหัสอาจารย์ = username
 
   // ── Load system settings: admin controls students-tab visibility ──
@@ -61,11 +65,11 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
 
   // ── Load ALL students once (filtering happens per-semester below) ──
   React.useEffect(() => {
-    window.API.getStudents({}).then(res => {
+    Promise.all([window.API.getStudents({}), window.API.getExamScores({})]).then(([res, scoreRes]) => {
       const data = res.data || [];
       setAllStudents(data);
-      // Derive available semesters from student data — sort descending
-      const sems = [...new Set(data.map(s => s.semester).filter(Boolean))].sort((a, b) => {
+      // Scores count too: they can arrive before the student list — sort descending
+      const sems = [...new Set([...data, ...(scoreRes.data || [])].map(s => s.semester).filter(Boolean))].sort((a, b) => {
         const [ta, ya] = String(a).split('/').map(Number);
         const [tb, yb] = String(b).split('/').map(Number);
         return yb !== ya ? yb - ya : tb - ta;
@@ -125,7 +129,7 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
       const rows = sorted.map((s, i) => `<tr><td style="text-align:center">${i+1}</td><td>${window.escapeHtml(s.studentId)}</td><td>${window.escapeHtml(s.studentName||'—')}</td><td style="text-align:center">${window.escapeHtml(s.rawScore||'—')}</td><td style="text-align:center;font-weight:700">${window.escapeHtml(window.formatExamScore(s))}</td></tr>`).join('');
       return `<div class="course">
         <div class="course-head"><strong>${window.escapeHtml(g.courseCode)} ${window.escapeHtml(g.courseName||'')}</strong> • หมู่ ${window.escapeHtml(g.section)} • ${g.students.length} คน • เฉลี่ย ${avg}</div>
-        <table><thead><tr><th style="width:36px">ที่</th><th style="width:130px">รหัสนักศึกษา</th><th>ชื่อ - สกุล</th><th style="width:90px">คะแนนดิบ</th><th style="width:90px">คะแนนที่ได้/เต็ม</th></tr></thead><tbody>${rows}</tbody></table>
+        <table><thead><tr><th style="width:36px">ที่</th><th style="width:150px">รหัสนักศึกษา</th><th>ชื่อ - สกุล</th><th style="width:90px">คะแนนดิบ</th><th style="width:90px">คะแนนที่ได้/เต็ม</th></tr></thead><tbody>${rows}</tbody></table>
       </div>`;
     }).join('');
     win.document.write(`<!DOCTYPE html><html lang="th"><head><meta charset="utf-8">
@@ -133,13 +137,13 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
       <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
       <style>
         @page { size: A4; margin: 15mm; }
-        body { font-family:'Sarabun',sans-serif; color:#111; font-size:13px; }
+        body { font-family:'Sarabun',sans-serif; color:#111; font-size:16px; }
         h1 { font-size:17px; text-align:center; margin:0 0 2px; }
         .sub { text-align:center; font-size:12px; color:#555; margin-bottom:18px; }
         .course { margin-bottom:22px; page-break-inside:avoid; }
-        .course-head { background:#f0f0f0; padding:7px 10px; border:1px solid #999; border-bottom:none; font-size:13px; }
+        .course-head { background:#f0f0f0; padding:7px 10px; border:1px solid #999; border-bottom:none; font-size:16px; }
         table { width:100%; border-collapse:collapse; }
-        th,td { border:1px solid #999; padding:5px 8px; font-size:12px; text-align:left; }
+        th,td { border:1px solid #999; padding:6px 8px; font-size:16px; text-align:left; }
         th { background:#f7f7f7; }
         .foot { margin-top:28px; font-size:12px; display:flex; justify-content:space-between; }
       </style></head><body>
@@ -229,7 +233,14 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
         </div>
       </div>
 
-      <div style={{ maxWidth:1000, margin:'0 auto', padding:'24px 16px' }}>
+      <div style={{ maxWidth:1000, margin:'0 auto', padding:'24px 16px', zoom:textScale }}>
+        <div role="group" aria-label="ขนาดตัวหนังสือ" style={{ display:'flex', justifyContent:'flex-end', alignItems:'center', gap:6, marginBottom:8, fontSize:13, color:'var(--text)' }}>
+          ขนาดตัวหนังสือ
+          {[[1,'เล็ก'],[1.3,'ใหญ่'],[1.6,'ใหญ่มาก']].map(([v,label]) => (
+            <button key={v} onClick={() => changeScale(v)} aria-pressed={textScale===v} style={{ padding:'5px 12px', borderRadius:8, border:'1px solid var(--border)', cursor:'pointer', fontFamily:'Sarabun', fontSize:13, fontWeight:600,
+              background: textScale===v ? '#0d2c6b' : 'var(--surface)', color: textScale===v ? '#fff' : 'var(--text)' }}>{label}</button>
+          ))}
+        </div>
 
         {/* ── Tabs ── */}
         <div style={{ display:'flex', gap:6, marginBottom:20, borderBottom:'1px solid var(--border)' }}>
@@ -375,7 +386,7 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
                 แสดงเฉพาะนักศึกษาที่มีข้อมูลคะแนนแล้ว — วิชาในความรับผิดชอบของคุณเท่านั้น
               </div>
             </div>
-            <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+            <div style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap' }}>
               <label style={{ fontSize:13, color:'var(--text-muted)', whiteSpace:'nowrap' }}>ภาคการศึกษา</label>
               <select value={scoreSemester} onChange={e => handleSemesterChange(e.target.value)}
                 style={{ padding:'8px 14px', borderRadius:8, border:'1px solid var(--border)', fontSize:14, fontFamily:'Sarabun', background:'var(--surface)', minWidth:140 }}>
@@ -393,7 +404,7 @@ const TeacherView = ({ user, onLogout, theme, toggleTheme }) => {
             </div>
           )}
 
-          {scoreLoading ? <Spinner /> : (scoreResults !== null && (scoreResults || []).length === 0) ? (
+          {(loading || scoreLoading) ? <Spinner /> : (scoreResults !== null && (scoreResults || []).length === 0) ? (
             <EmptyState icon="📋" title="ยังไม่มีข้อมูลคะแนน"
               sub="ยังไม่มีนักศึกษาในวิชาของคุณที่มีคะแนนสอบปลายภาครอบ 2 หรือ Admin ยังไม่ได้ Import ข้อมูลคะแนน" />
           ) : scoreResults !== null ? (
